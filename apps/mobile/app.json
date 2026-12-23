@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "EduPlatform",
+    "slug": "eduplatform",
+    "scheme": "lmsapp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.example.eduplatform"
+    },
+    "android": {
+      "package": "com.example.eduplatform",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-web-browser"
+    ],
+    "extra": {
+      "apiUrl": "http://localhost:3000"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}
