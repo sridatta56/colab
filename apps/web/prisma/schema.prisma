@@ -1,0 +1,397 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Platform ────────────────────────────────────────────────────────────────
+
+/// Single-row table (id = "default") holding platform-wide fee rates.
+model PlatformSettings {
+  id              String   @id @default("default")
+  commissionBps   Int      @default(500) // 5%
+  gstBps          Int      @default(1800) // 18%
+  monthlyFeePaise Int      @default(100000) // ₹1,000 before GST
+  graceDays       Int      @default(7) // days after due date before an institute's store is paused
+  updatedAt       DateTime @updatedAt
+}
+
+/// Gapless counters, e.g. invoice numbers per financial year.
+model Counter {
+  key   String @id
+  value Int    @default(0)
+}
+
+// ─── Users & auth ────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  phone        String   @unique // 10-digit Indian mobile number
+  name         String?
+  email        String?
+  isSuperAdmin Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  memberships  Membership[]
+  enrollments  Enrollment[]
+  progress     LessonProgress[]
+  batchMembers BatchMember[]
+  attendance   Attendance[]
+  attempts     TestAttempt[]
+  payments     Payment[]
+}
+
+model OtpCode {
+  id        String   @id @default(cuid())
+  phone     String
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([phone, createdAt])
+}
+
+enum MemberRole {
+  OWNER
+  TEACHER
+  STUDENT
+}
+
+model Membership {
+  id          String     @id @default(cuid())
+  userId      String
+  instituteId String
+  role        MemberRole
+  createdAt   DateTime   @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  institute Institute @relation(fields: [instituteId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, instituteId])
+  @@index([instituteId, role])
+}
+
+// ─── Institutes ──────────────────────────────────────────────────────────────
+
+enum CommissionMode {
+  DEDUCT_FROM_INSTITUTE
+  ADD_TO_STUDENT
+}
+
+enum InstituteStatus {
+  ACTIVE
+  SUSPENDED // blocked by super-admin
+}
+
+model Institute {
+  id                    String          @id @default(cuid())
+  name                  String
+  slug                  String          @unique
+  /// Short code students type to join, e.g. "ABC123".
+  joinCode              String          @unique
+  tagline               String?
+  logoUrl               String?
+  brandColor            String          @default("#4f46e5")
+  commissionMode        CommissionMode  @default(DEDUCT_FROM_INSTITUTE)
+  /// Razorpay Route linked account id (acc_...). Required to receive payouts.
+  razorpayAccountId     String?
+  gstin                 String?
+  status                InstituteStatus @default(ACTIVE)
+  /// Monthly platform fee is paid up to (exclusive) this instant.
+  subscriptionPaidUntil DateTime        @default(now())
+  createdAt             DateTime        @default(now())
+
+  members   Membership[]
+  courses   Course[]
+  batches   Batch[]
+  tests     Test[]
+  coupons   Coupon[]
+  payments  Payment[]
+}
+
+// ─── Courses ─────────────────────────────────────────────────────────────────
+
+model Course {
+  id           String   @id @default(cuid())
+  instituteId  String
+  title        String
+  description  String   @default("")
+  thumbnailUrl String?
+  pricePaise   Int      @default(0)
+  published    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  institute   Institute    @relation(fields: [instituteId], references: [id], onDelete: Cascade)
+  modules     Module[]
+  enrollments Enrollment[]
+  batches     Batch[]
+  tests       Test[]
+  payments    Payment[]
+
+  @@index([instituteId])
+}
+
+model Module {
+  id       String @id @default(cuid())
+  courseId String
+  title    String
+  position Int    @default(0)
+
+  course  Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lessons Lesson[]
+
+  @@index([courseId])
+}
+
+enum LessonType {
+  VIDEO
+  PDF
+  TEXT
+}
+
+model Lesson {
+  id          String     @id @default(cuid())
+  moduleId    String
+  title       String
+  type        LessonType
+  /// Video URL (YouTube, Vimeo, MP4/HLS) or PDF URL.
+  url         String?
+  /// Body for TEXT lessons (plain text / markdown).
+  content     String?
+  durationSec Int?
+  isPreview   Boolean    @default(false)
+  position    Int        @default(0)
+
+  module   Module           @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  progress LessonProgress[]
+
+  @@index([moduleId])
+}
+
+enum EnrollmentSource {
+  PURCHASE
+  FREE
+  MANUAL
+}
+
+model Enrollment {
+  id        String           @id @default(cuid())
+  userId    String
+  courseId  String
+  source    EnrollmentSource
+  createdAt DateTime         @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId])
+}
+
+model LessonProgress {
+  userId      String
+  lessonId    String
+  completed   Boolean  @default(false)
+  positionSec Int      @default(0)
+  updatedAt   DateTime @updatedAt
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@id([userId, lessonId])
+}
+
+// ─── Batches & live classes ──────────────────────────────────────────────────
+
+model Batch {
+  id          String   @id @default(cuid())
+  instituteId String
+  courseId    String?
+  name        String
+  createdAt   DateTime @default(now())
+
+  institute   Institute     @relation(fields: [instituteId], references: [id], onDelete: Cascade)
+  course      Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  members     BatchMember[]
+  liveClasses LiveClass[]
+  tests       Test[]
+
+  @@index([instituteId])
+}
+
+model BatchMember {
+  batchId String
+  userId  String
+
+  batch Batch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([batchId, userId])
+}
+
+model LiveClass {
+  id          String   @id @default(cuid())
+  batchId     String
+  title       String
+  startsAt    DateTime
+  durationMin Int      @default(60)
+  meetingUrl  String
+  createdAt   DateTime @default(now())
+
+  batch      Batch        @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  attendance Attendance[]
+
+  @@index([batchId, startsAt])
+}
+
+model Attendance {
+  liveClassId String
+  userId      String
+  joinedAt    DateTime @default(now())
+
+  liveClass LiveClass @relation(fields: [liveClassId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([liveClassId, userId])
+}
+
+// ─── Tests ───────────────────────────────────────────────────────────────────
+
+model Test {
+  id                String   @id @default(cuid())
+  instituteId       String
+  /// Visible to students enrolled in this course (if set) ...
+  courseId          String?
+  /// ... or to members of this batch (if set). Neither = all institute students.
+  batchId           String?
+  title             String
+  durationMin       Int      @default(30)
+  marksPerQuestion  Int      @default(4)
+  negativeMarks     Int      @default(1)
+  published         Boolean  @default(false)
+  createdAt         DateTime @default(now())
+
+  institute Institute     @relation(fields: [instituteId], references: [id], onDelete: Cascade)
+  course    Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  batch     Batch?        @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  questions Question[]
+  attempts  TestAttempt[]
+
+  @@index([instituteId])
+}
+
+model Question {
+  id           String   @id @default(cuid())
+  testId       String
+  text         String
+  options      String[]
+  correctIndex Int
+  explanation  String?
+  position     Int      @default(0)
+
+  test Test @relation(fields: [testId], references: [id], onDelete: Cascade)
+
+  @@index([testId])
+}
+
+model TestAttempt {
+  id          String    @id @default(cuid())
+  testId      String
+  userId      String
+  startedAt   DateTime  @default(now())
+  submittedAt DateTime?
+  /// questionId -> chosen option index
+  answers     Json      @default("{}")
+  score       Int?
+  correct     Int?
+  wrong       Int?
+
+  test Test @relation(fields: [testId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// One attempt per student per test.
+  @@unique([testId, userId])
+}
+
+// ─── Payments ────────────────────────────────────────────────────────────────
+
+enum CouponType {
+  PERCENT
+  FLAT
+}
+
+model Coupon {
+  id          String     @id @default(cuid())
+  instituteId String
+  code        String
+  type        CouponType
+  /// Basis points for PERCENT (1000 = 10%), paise for FLAT.
+  value       Int
+  maxUses     Int?
+  usedCount   Int        @default(0)
+  expiresAt   DateTime?
+  active      Boolean    @default(true)
+
+  institute Institute @relation(fields: [instituteId], references: [id], onDelete: Cascade)
+  payments  Payment[]
+
+  @@unique([instituteId, code])
+}
+
+enum PaymentKind {
+  COURSE_PURCHASE
+  PLATFORM_SUBSCRIPTION
+}
+
+enum PaymentStatus {
+  CREATED
+  PAID
+  FAILED
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  kind        PaymentKind
+  status      PaymentStatus @default(CREATED)
+  instituteId String
+  /// Student (course purchase) or institute owner (subscription).
+  userId      String
+  courseId    String?
+  couponId    String?
+
+  // Snapshot of the fee calculation at the time of purchase (all paise).
+  listPricePaise       Int
+  discountPaise        Int             @default(0)
+  netPricePaise        Int
+  commissionPaise      Int             @default(0)
+  commissionGstPaise   Int             @default(0)
+  amountPaise          Int // charged to the payer
+  institutePayoutPaise Int             @default(0)
+  platformRevenuePaise Int
+  commissionMode       CommissionMode?
+  commissionBps        Int
+  gstBps               Int
+
+  /// For subscriptions: the month being paid for.
+  periodStart DateTime?
+  periodEnd   DateTime?
+
+  gateway           String    @default("razorpay") // "razorpay" | "test"
+  gatewayOrderId    String?   @unique
+  gatewayPaymentId  String?   @unique
+  invoiceNumber     String?   @unique
+  paidAt            DateTime?
+  createdAt         DateTime  @default(now())
+
+  institute Institute @relation(fields: [instituteId], references: [id], onDelete: Restrict)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  course    Course?   @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  coupon    Coupon?   @relation(fields: [couponId], references: [id], onDelete: SetNull)
+
+  @@index([instituteId, status])
+  @@index([userId])
+}
